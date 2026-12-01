@@ -1,0 +1,17 @@
+# Lab 10: who must review each file.
+# Replace the placeholders with real GitHub user names before enabling the ruleset.
+# The last matching line wins. One approval from any owner on the line is enough.
+
+# Facilitator owns everything by default (core, providers, pipeline).
+*                                 @facilitator-user
+
+# Each component is owned by its peer and the facilitator, so the author
+# of a pull request is never the only possible code owner reviewer.
+/infra/component-web.tf           @peer1-user @facilitator-user
+/infra/component-storage.tf       @peer2-user @facilitator-user
+/infra/component-monitoring.tf    @peer3-user @facilitator-user
+/infra/component-quota.tf         @peer4-user @facilitator-user
+/docs/components/web.md           @peer1-user @facilitator-user
+/docs/components/storage.md       @peer2-user @facilitator-user
+/docs/components/monitoring.md    @peer3-user @facilitator-user
+/docs/components/quota.md         @peer4-user @facilitator-user

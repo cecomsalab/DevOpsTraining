@@ -1,0 +1,67 @@
+# Lab 10: read-only verification of the platform with kubectl.
+# Runs after every successful capstone run on main, and on demand.
+# Every team member with Write access can read the report in the run summary,
+# without Azure credentials of their own.
+name: verify
+
+on:
+  workflow_run:
+    workflows: [capstone]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify with kubectl
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    env:
+      RG: ${{ vars.RESOURCE_GROUP }}
+      AKS: aks-${{ vars.PREFIX }}-cap
+    steps:
+      - name: Sign in to Azure with the service principal
+        env:
+          CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          az login --service-principal --username "$CLIENT_ID" --password="$CLIENT_SECRET" --tenant "$TENANT_ID" --output none
+          az account set --subscription "$SUBSCRIPTION_ID"
+
+      - name: Get the cluster credentials
+        run: |
+          if ! az aks show --resource-group "$RG" --name "$AKS" --output none 2>/dev/null; then
+            echo "The cluster $AKS does not exist yet. Merge and apply the core first." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          az aks get-credentials --resource-group "$RG" --name "$AKS" --overwrite-existing
+          echo "CLUSTER_READY=true" >> "$GITHUB_ENV"
+
+      # Only read commands: changes to the cluster always go through Terraform.
+      - name: Write the platform report
+        if: env.CLUSTER_READY == 'true'
+        run: |
+          {
+            echo "## Platform report"
+            echo ""
+            echo '```text'
+            echo "\$ kubectl get nodes"
+            kubectl get nodes -o wide
+            echo ""
+            echo "\$ kubectl get namespaces -l managed_by=terraform"
+            kubectl get namespaces -l managed_by=terraform
+            for ns in $(kubectl get namespaces -l managed_by=terraform -o jsonpath='{.items[*].metadata.name}'); do
+              echo ""
+              echo "\$ kubectl get all,configmap,resourcequota,limitrange -n $ns"
+              kubectl get all,configmap,resourcequota,limitrange -n "$ns"
+            done
+            echo ""
+            echo "\$ az resource list (tag lab=10)"
+            az resource list --resource-group "$RG" --query "[?tags.lab=='10'].{name:name, type:type}" --output table
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
