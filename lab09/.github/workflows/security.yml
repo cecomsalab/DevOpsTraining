@@ -1,0 +1,82 @@
+# Lab 09: security and quality gates for the Terraform code.
+# Three jobs run in parallel: lint, unit tests, and a security scan.
+# Any finding fails the pull request check.
+name: security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tflint:
+    name: Lint (TFLint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: v0.65.0
+
+      - name: Download the plugins listed in .tflint.hcl
+        run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Lint
+        run: tflint -f compact
+
+  test:
+    name: Unit tests (terraform test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: 1.17.0
+          terraform_wrapper: false
+
+      # Mocked provider: no backend and no Azure credentials are needed.
+      - name: Init without backend
+        run: terraform init -backend=false -input=false
+
+      - name: Run the tests
+        run: terraform test
+
+  checkov:
+    name: Security scan (Checkov)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write        # upload results to Code scanning
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Checkov
+        run: pipx install checkov==3.3.30
+
+      - name: Scan the infra folder
+        run: >
+          checkov -d infra --framework terraform --quiet --compact
+          -o cli -o sarif --output-file-path console,results.sarif
+
+      # Runs even when the scan fails, so the findings appear in the Security tab.
+      - name: Upload the results to Code scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: results.sarif
+          category: checkov

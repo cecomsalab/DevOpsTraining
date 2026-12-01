@@ -1,0 +1,17 @@
+# Step template: installs a pinned Terraform version on the agent.
+parameters:
+  - name: version
+    type: string
+    default: "1.17.0"
+
+steps:
+  - bash: |
+      set -euo pipefail
+      url="https://releases.hashicorp.com/terraform/${{ parameters.version }}/terraform_${{ parameters.version }}_linux_amd64.zip"
+      curl -sSLo terraform.zip "$url"
+      unzip -o -q terraform.zip -d "$(Agent.ToolsDirectory)/terraform"
+      echo "##vso[task.prependpath]$(Agent.ToolsDirectory)/terraform"
+    displayName: Install Terraform ${{ parameters.version }}
+
+  - bash: terraform version
+    displayName: Show the Terraform version

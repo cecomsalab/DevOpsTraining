@@ -1,0 +1,130 @@
+# Lab 08: Terraform CI/CD with Azure Pipelines.
+# Stage Plan:  format, validate, and a saved plan (runs for pushes and pull requests).
+# Stage Apply: waits for approval on the environment and applies the saved plan.
+
+trigger:
+  branches:
+    include: [main]
+  paths:
+    include: [infra/*, azure-pipelines.yml, pipelines/*]
+
+# Azure Repos ignores "pr:". Pull request validation is a branch policy
+# (Build validation) on main that runs this same pipeline.
+pr: none
+
+variables:
+  - group: lab08-terraform          # RESOURCE_GROUP, PREFIX, TF_STATE_ACCOUNT
+  - name: serviceConnection
+    value: sc-azure-lab08
+  - name: tfVersion
+    value: "1.17.0"
+  - name: tfDir
+    value: $(System.DefaultWorkingDirectory)/infra
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Plan
+    displayName: Validate and plan
+    jobs:
+      - job: plan
+        displayName: Terraform plan
+        steps:
+          - template: pipelines/templates/terraform-install.yml
+            parameters:
+              version: ${{ variables.tfVersion }}
+
+          - task: AzureCLI@2
+            name: tfplan
+            displayName: Init, validate, and plan
+            inputs:
+              azureSubscription: ${{ variables.serviceConnection }}
+              scriptType: bash
+              scriptLocation: inlineScript
+              addSpnToEnvironment: true     # exposes servicePrincipalId, servicePrincipalKey, tenantId
+              workingDirectory: $(tfDir)
+              inlineScript: |
+                set -euo pipefail
+                export ARM_CLIENT_ID="$servicePrincipalId"
+                export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                export ARM_TENANT_ID="$tenantId"
+                ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                export ARM_SUBSCRIPTION_ID
+
+                terraform fmt -check -recursive
+                terraform init -input=false \
+                  -backend-config="resource_group_name=$(RESOURCE_GROUP)" \
+                  -backend-config="storage_account_name=$(TF_STATE_ACCOUNT)" \
+                  -backend-config="container_name=tfstate" \
+                  -backend-config="key=lab08.tfstate"
+                terraform validate
+
+                set +e
+                terraform plan -input=false -no-color -detailed-exitcode -out=tfplan
+                code=$?
+                set -e
+                if [ "$code" -eq 1 ]; then exit 1; fi
+                if [ "$code" -eq 2 ]; then changes=true; else changes=false; fi
+                echo "##vso[task.setvariable variable=changes;isOutput=true]$changes"
+            env:
+              TF_VAR_resource_group_name: $(RESOURCE_GROUP)
+              TF_VAR_prefix: $(PREFIX)
+              TF_IN_AUTOMATION: "true"
+
+          - publish: $(tfDir)/tfplan
+            artifact: tfplan
+            displayName: Publish the saved plan
+            condition: and(succeeded(), eq(variables['tfplan.changes'], 'true'))
+
+  - stage: Apply
+    displayName: Apply to dev
+    dependsOn: Plan
+    # Never apply from a pull request validation run, and only when there are changes.
+    condition: >-
+      and(succeeded(),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          eq(dependencies.Plan.outputs['plan.tfplan.changes'], 'true'))
+    jobs:
+      - deployment: apply
+        displayName: Terraform apply
+        environment: lab08-dev          # approvals and checks live on the environment
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self        # deployment jobs do not check out code by default
+                - download: current
+                  artifact: tfplan
+
+                - template: pipelines/templates/terraform-install.yml
+                  parameters:
+                    version: ${{ variables.tfVersion }}
+
+                - task: AzureCLI@2
+                  displayName: Init and apply the saved plan
+                  inputs:
+                    azureSubscription: ${{ variables.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    workingDirectory: $(tfDir)
+                    inlineScript: |
+                      set -euo pipefail
+                      export ARM_CLIENT_ID="$servicePrincipalId"
+                      export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                      export ARM_TENANT_ID="$tenantId"
+                      ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                      export ARM_SUBSCRIPTION_ID
+
+                      terraform init -input=false \
+                        -backend-config="resource_group_name=$(RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_STATE_ACCOUNT)" \
+                        -backend-config="container_name=tfstate" \
+                        -backend-config="key=lab08.tfstate"
+                      terraform apply -input=false -auto-approve "$(Pipeline.Workspace)/tfplan/tfplan"
+                      terraform output
+                  env:
+                    TF_VAR_resource_group_name: $(RESOURCE_GROUP)
+                    TF_VAR_prefix: $(PREFIX)
+                    TF_IN_AUTOMATION: "true"

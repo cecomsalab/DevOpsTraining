@@ -1,0 +1,19 @@
+# Lab 09: Dependabot opens pull requests when new versions are published.
+version: 2
+updates:
+  # Versions of the actions used in .github/workflows
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Versions of the Terraform providers in infra/versions.tf
+  - package-ecosystem: terraform
+    directory: /infra
+    schedule:
+      interval: weekly
+    # One pull request for all provider updates
+    groups:
+      providers:
+        patterns:
+          - "*"

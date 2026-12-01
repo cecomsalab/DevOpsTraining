@@ -1,0 +1,54 @@
+# Lab 08: manual cleanup pipeline. Run it from Pipelines > Run pipeline.
+trigger: none
+pr: none
+
+parameters:
+  - name: confirm
+    displayName: Type destroy to remove the lab 08 resources
+    type: string
+    default: "no"
+
+variables:
+  - group: lab08-terraform
+  - name: serviceConnection
+    value: sc-azure-lab08
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - stage: Destroy
+    condition: eq('${{ parameters.confirm }}', 'destroy')
+    jobs:
+      - deployment: destroy
+        environment: lab08-dev
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - template: pipelines/templates/terraform-install.yml
+                - task: AzureCLI@2
+                  displayName: Terraform destroy
+                  inputs:
+                    azureSubscription: ${{ variables.serviceConnection }}
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    addSpnToEnvironment: true
+                    workingDirectory: $(System.DefaultWorkingDirectory)/infra
+                    inlineScript: |
+                      set -euo pipefail
+                      export ARM_CLIENT_ID="$servicePrincipalId"
+                      export ARM_CLIENT_SECRET="$servicePrincipalKey"
+                      export ARM_TENANT_ID="$tenantId"
+                      ARM_SUBSCRIPTION_ID="$(az account show --query id -o tsv)"
+                      export ARM_SUBSCRIPTION_ID
+                      terraform init -input=false \
+                        -backend-config="resource_group_name=$(RESOURCE_GROUP)" \
+                        -backend-config="storage_account_name=$(TF_STATE_ACCOUNT)" \
+                        -backend-config="container_name=tfstate" \
+                        -backend-config="key=lab08.tfstate"
+                      terraform destroy -input=false -auto-approve
+                  env:
+                    TF_VAR_resource_group_name: $(RESOURCE_GROUP)
+                    TF_VAR_prefix: $(PREFIX)
